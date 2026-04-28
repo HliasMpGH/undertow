@@ -304,6 +304,10 @@ public class Cookies {
         cookieJar.rfc6265ParsingDisabled = rfc6265ParsingDisabled;
         cookieJar.parsedCookies = parsedCookies;
         cookieJar.maxCookies = maxCookies;
+        // verify that $Version exists at the start for RFC 2109
+        if (rfc6265ParsingDisabled && !cookie.matches("^\\$Version=.*")) {
+            throw new RuntimeException("Invalid cookie string: $Version must be at the start of the cookie string");
+        }
         for (int i = 0; i < cookie.length(); ++i) {
             char c = cookie.charAt(i);
             switch (cookieJar.state) {
@@ -459,17 +463,13 @@ public class Cookies {
 
         if (!cookieJar.name.isEmpty() && cookieJar.name.charAt(0) == '$') {
             if(cookieJar.name.equals(VERSION)) {
-                int parsedVersion = Integer.parseInt(value);
-                // RFC 2109:
-                // - If $Version is at the start (no cookies seen yet), it applies to ALL subsequent cookies
-                // - If $Version is in the middle (after cookies), it applies only to the NEXT cookie
-                if (cookieJar.parsedCookies.isEmpty() && cookieJar.currentCookie == null) {
-                    // $Version at the start - applies globally to all cookies
-                    cookieJar.version = parsedVersion;
-                } else {
-                    // $Version in the middle - applies only to the next cookie
-                    cookieJar.nextCookieVersion = parsedVersion;
+                // RFC 2109 allows $Version to be at the start of the cookie string, to indicate a global version for all cookies in the string
+                if (!cookieJar.parsedCookies.isEmpty() || cookieJar.currentCookie != null) {
+                    // throw UndertowMessages.MESSAGES.
+                    throw new RuntimeException("Invalid cookie string: Multiple $Version attributes not allowed");
                 }
+
+                cookieJar.version = Integer.parseInt(value);
                 // Theoretically this should happen only once at the start
                 applyAdditional(cookieJar, cookieJar.name, value);
             } else if(cookieJar.currentCookie != null) {
@@ -479,13 +479,8 @@ public class Cookies {
         } else {
             storeCookie(cookieJar);
             cookieJar.currentCookie = new CookieImpl(cookieJar.name, value);
-            // RFC 2109: Apply version based on scope
-            // 1. If nextCookieVersion is set (from $Version in the middle), use it for this cookie only
-            // 2. Otherwise, use global version (from $Version at the start)
-            if (cookieJar.nextCookieVersion != -1) {
-                cookieJar.currentCookie.setVersion(cookieJar.nextCookieVersion);
-                cookieJar.nextCookieVersion = -1; // Reset - only applies to one cookie
-            } else if (cookieJar.version != -1) {
+            // RFC 2109: Apply version if a global one was set at the start of the cookie string
+            if (cookieJar.version != -1) {
                 cookieJar.currentCookie.setVersion(cookieJar.version);
             }
             cookieJar.name = null;
@@ -612,6 +607,18 @@ public class Cookies {
     }
     private Cookies() {
 
+    }
+
+    private static boolean hasVersion(CookieJar cookieJar) {
+        if (cookieJar.version != -1) {
+            return true;
+        }
+        for (Cookie c : cookieJar.parsedCookies) {
+            if (c.getVersion() != -1) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static class CookieJar {
